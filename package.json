@@ -2,7 +2,7 @@
   "name": "codex-agent-monitor",
   "displayName": "Codex Agent Monitor",
   "description": "Monitor de conversaciones locales de Codex, Claude Code y Gemini (Antigravity) del proyecto abierto, con el uso de sus límites en la barra de estado.",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "publisher": "JaviFRX",
   "license": "MIT",
   "icon": "media/agents.png",

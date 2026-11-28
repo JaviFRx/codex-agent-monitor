@@ -245,8 +245,30 @@ function fileUriPaths(value) {
   });
 }
 
-// One row of Antigravity's conversation_summaries table. `roots` are resolved, lower-case folders.
-function parseAntigravitySummary(row, roots = []) {
+// Antigravity marks a chat idle as soon as it hands work to a subagent, and the chat's own row
+// stops moving until the subagent reports back. What the conversations a chat started are doing
+// therefore decides whether its turn is still open and when it last moved.
+function antigravitySubagentActivity(rows, now) {
+  const parentOf = new Map(rows.map((row) => [row.conversation_id, row.parent_conversation_id]));
+  const activity = new Map();
+  for (const row of rows) {
+    let chat = row.parent_conversation_id;
+    if (!chat) continue;
+    // A subagent can start its own; all of them count for the chat at the top.
+    for (let depth = 0; depth < 16 && parentOf.get(chat); depth += 1) chat = parentOf.get(chat);
+    const updatedAt = antigravityTime(row.last_modified_time);
+    const entry = activity.get(chat) || { running: false, updatedAt: 0 };
+    // A subagent whose backend was killed keeps its run state for good.
+    if (ANTIGRAVITY_RUNNING.has(row.status) && now - updatedAt <= STALE_TURN_MS) entry.running = true;
+    entry.updatedAt = Math.max(entry.updatedAt, updatedAt);
+    activity.set(chat, entry);
+  }
+  return activity;
+}
+
+// One row of Antigravity's conversation_summaries table. `roots` are resolved, lower-case folders;
+// `subagents` is the entry of antigravitySubagentActivity for this conversation, if it started any.
+function parseAntigravitySummary(row, roots = [], subagents = {}) {
   const id = row?.conversation_id;
   if (typeof id !== 'string' || !id) return null;
   // A conversation started by another one is a subagent; only main chats are listed.
@@ -254,6 +276,9 @@ function parseAntigravitySummary(row, roots = []) {
   const folders = fileUriPaths(row.workspace_uris);
   const title = plainText(row.title);
   const preview = plainText(row.preview);
+  // not_fully_idle is the flag Antigravity's own "agent running" indicator reads: the chat, or
+  // something it started, is still working.
+  const working = ANTIGRAVITY_RUNNING.has(row.status) || Number(row.not_fully_idle) > 0 || Boolean(subagents.running);
   return {
     id,
     engine: 'antigravity',
@@ -264,10 +289,10 @@ function parseAntigravitySummary(row, roots = []) {
     isSubagent: false,
     task: preview === title ? '' : preview,
     title,
-    status: ANTIGRAVITY_RUNNING.has(row.status) ? 'running' : Number(row.step_count) > 0 ? 'completed' : 'idle',
+    status: working ? 'running' : Number(row.step_count) > 0 ? 'completed' : 'idle',
     // Every user message moves this time, so it identifies the turn.
     turnId: String(row.last_user_input_time || '') || null,
-    updatedAt: antigravityTime(row.last_modified_time),
+    updatedAt: Math.max(antigravityTime(row.last_modified_time), subagents.updatedAt || 0),
   };
 }
 
@@ -407,8 +432,9 @@ async function scanSessionsAsync({ sessionsDir, claudeDir, antigravityDir, antig
       if (error.code !== 'ENOENT') throw error;
     }
   }
+  const subagents = antigravitySubagentActivity(gemini.rows, now);
   for (const row of gemini.rows) {
-    let parsed = parseAntigravitySummary(row, roots);
+    let parsed = parseAntigravitySummary(row, roots, subagents.get(row.conversation_id));
     if (!parsed || parsed.updatedAt < now - recentMs || !sameWorkspace(parsed.cwd, roots)) continue;
     if (parsed.status === 'running' && now - parsed.updatedAt > STALE_TURN_MS) parsed = { ...parsed, status: 'completed' };
     keepNewestSession(sessions, parsed);

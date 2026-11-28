@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- Un chat de Gemini sigue mostrando el círculo de «en curso» mientras trabaja un subagente que ha lanzado. Antigravity anota la conversación principal como inactiva al delegar, y el monitor la daba por terminada.
+- La última actividad de un chat de Gemini cuenta también la de sus subagentes, de modo que un subagente que trabaja más de 30 minutos no cierra el turno.
+
 ## 0.5.0
 
 - Muestra también las conversaciones de Gemini que crea la extensión Antigravity, con la etiqueta GEMINI. Abrir y renombrar funcionan igual que con Codex y Claude.

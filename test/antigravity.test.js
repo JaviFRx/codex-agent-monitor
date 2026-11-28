@@ -24,7 +24,7 @@ const resolved = (folder) => path.resolve(folder).toLowerCase();
 const summary = (values) => ({
   conversation_id: THREAD_ID, title: 'Revisión del proyecto', preview: 'Revisión del proyecto', step_count: 12,
   last_modified_time: goTime(now - 60000), workspace_uris: '[]', status: 'CASCADE_RUN_STATUS_IDLE',
-  parent_conversation_id: '', nesting_depth: 0, last_user_input_time: goTime(now - 120000), ...values
+  parent_conversation_id: '', nesting_depth: 0, not_fully_idle: 0, last_user_input_time: goTime(now - 120000), ...values
 });
 
 function withDatabase(directory, action) {
@@ -34,7 +34,8 @@ function withDatabase(directory, action) {
       conversation_id text PRIMARY KEY, title text NOT NULL DEFAULT '', preview text NOT NULL DEFAULT '',
       step_count integer NOT NULL DEFAULT 0, last_modified_time datetime NOT NULL, workspace_uris text NOT NULL,
       status text NOT NULL DEFAULT '', parent_conversation_id text NOT NULL DEFAULT '',
-      nesting_depth integer NOT NULL DEFAULT 0, last_user_input_time datetime)`);
+      nesting_depth integer NOT NULL DEFAULT 0, not_fully_idle numeric NOT NULL DEFAULT false,
+      last_user_input_time datetime)`);
     return action(db);
   } finally {
     db.close();
@@ -70,6 +71,13 @@ test('an Antigravity summary gives engine, folder, title, turn and run state', (
   assert.equal(empty.status, 'idle');
   assert.equal(empty.task, 'Arregla el login');
   assert.equal(empty.cwd, '');
+
+  // Antigravity marks a chat idle while what it started keeps working.
+  assert.equal(parseAntigravitySummary(summary({ not_fully_idle: 1 })).status, 'running');
+  const delegating = parseAntigravitySummary(summary({}), [], { running: true, updatedAt: now });
+  assert.equal(delegating.status, 'running');
+  assert.equal(delegating.updatedAt, now);
+  assert.equal(parseAntigravitySummary(summary({}), [], { running: false, updatedAt: now - 90000 }).updatedAt, now - 60000);
 
   assert.equal(parseAntigravitySummary(summary({ parent_conversation_id: 'parent' })), null);
   assert.equal(parseAntigravitySummary(summary({ nesting_depth: 1 })), null);
@@ -121,6 +129,7 @@ test('Gemini chats of this project follow their turns like the other engines', n
 
     clock += 10000;
     saveSummary(antigravityDir, { workspace_uris: here, last_modified_time: goTime(clock) });
+    saveSummary(antigravityDir, { conversation_id: 'subagent', workspace_uris: here, parent_conversation_id: THREAD_ID, nesting_depth: 1, last_modified_time: goTime(clock) });
     await store.refresh();
     assert.equal(store.getSnapshot().agents[0].status, 'complete');
     assert.equal(store.getSnapshot().agents[0].unread, true);
@@ -144,6 +153,68 @@ test('Gemini chats of this project follow their turns like the other engines', n
     clock += 31 * 60 * 1000;
     await store.refresh();
     assert.equal(store.getSnapshot().agents[0].status, 'complete');
+  } finally {
+    store?.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a Gemini chat stays in progress while a subagent it started is still working', needsSqlite, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-gemini-subagents-'));
+  const folder = path.join(root, 'project');
+  const antigravityDir = path.join(root, 'antigravity');
+  fs.mkdirSync(antigravityDir);
+  const here = JSON.stringify([pathToFileURL(folder).href]);
+  const RUNNING = 'CASCADE_RUN_STATUS_RUNNING';
+  let clock = now;
+  const chat = (values) => saveSummary(antigravityDir, { workspace_uris: here, ...values });
+  const subagent = (id, parent, depth, values) => saveSummary(antigravityDir, {
+    conversation_id: id, title: '', preview: '', workspace_uris: here, parent_conversation_id: parent, nesting_depth: depth, ...values
+  });
+  const listed = () => store.getSnapshot().agents.map(({ id, status, unread, updatedAt }) => ({ id, status, unread, updatedAt }));
+  let store;
+  try {
+    // The chat delegated: its own row is idle and stops moving; only the subagent keeps writing.
+    chat({ not_fully_idle: 1, last_modified_time: goTime(clock) });
+    subagent('implementer', THREAD_ID, 1, { status: RUNNING, not_fully_idle: 1, last_modified_time: goTime(clock) });
+    store = new ActivityStore({ sessionsDir: path.join(root, 'no-codex'), claudeDir: null, antigravityDir, workspaceRoots: [folder], now: () => clock });
+    await store.refresh();
+    assert.deepEqual(listed(), [{ id: THREAD_ID, status: 'running', unread: false, updatedAt: new Date(clock).toISOString() }]);
+
+    // Long subagent work: its writes keep the turn open though the chat's row is 40 minutes old.
+    clock += 40 * 60 * 1000;
+    subagent('implementer', THREAD_ID, 1, { status: RUNNING, not_fully_idle: 1, last_modified_time: goTime(clock - 60000) });
+    await store.refresh();
+    assert.deepEqual(listed(), [{ id: THREAD_ID, status: 'running', unread: false, updatedAt: new Date(clock - 60000).toISOString() }]);
+
+    // A subagent of the subagent counts for the chat at the top, also without the chat's own flag.
+    clock += 10000;
+    chat({ last_modified_time: goTime(now) });
+    subagent('implementer', THREAD_ID, 1, { last_modified_time: goTime(clock) });
+    subagent('reviewer', 'implementer', 2, { status: RUNNING, last_modified_time: goTime(clock) });
+    await store.refresh();
+    assert.equal(listed()[0].status, 'running');
+
+    clock += 10000;
+    chat({ last_modified_time: goTime(clock) });
+    subagent('reviewer', 'implementer', 2, { last_modified_time: goTime(clock) });
+    await store.refresh();
+    assert.deepEqual(listed(), [{ id: THREAD_ID, status: 'complete', unread: true, updatedAt: new Date(clock).toISOString() }]);
+
+    // A subagent killed mid-run keeps its state and the chat its flag; neither holds the turn open for good.
+    clock += 10000;
+    chat({ not_fully_idle: 1, last_modified_time: goTime(clock), last_user_input_time: goTime(clock) });
+    subagent('implementer', THREAD_ID, 1, { status: RUNNING, not_fully_idle: 1, last_modified_time: goTime(clock) });
+    await store.refresh();
+    assert.equal(listed()[0].status, 'running');
+    clock += 31 * 60 * 1000;
+    await store.refresh();
+    assert.equal(listed()[0].status, 'complete');
+
+    // The dead subagent's state does not reopen the chat's later turns.
+    chat({ last_modified_time: goTime(clock), last_user_input_time: goTime(clock) });
+    await store.refresh();
+    assert.equal(listed()[0].status, 'complete');
   } finally {
     store?.dispose();
     fs.rmSync(root, { recursive: true, force: true });

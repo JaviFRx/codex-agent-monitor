@@ -76,7 +76,7 @@ function setCodexThreadName(executable, threadId, value, { spawnProcess = spawn,
       }
     });
     send({ id: 1, method: 'initialize', params: {
-      clientInfo: { name: 'codex-agent-monitor', title: 'Codex Agent Monitor', version: '0.5.0' },
+      clientInfo: { name: 'codex-agent-monitor', title: 'Codex Agent Monitor', version: '0.5.1' },
       capabilities: null
     } });
   });

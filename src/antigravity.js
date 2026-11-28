@@ -9,7 +9,7 @@ const SUMMARY_DB = 'conversation_summaries.db';
 const MAX_ROWS = 200;
 const TIMEOUT_MS = 5000;
 const SUMMARY_QUERY = `SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris,
-  status, parent_conversation_id, nesting_depth, last_user_input_time
+  status, parent_conversation_id, nesting_depth, not_fully_idle, last_user_input_time
   FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT ?`;
 
 // The Antigravity extension starts its backend with --app_data_dir=antigravity under ~/.gemini.
