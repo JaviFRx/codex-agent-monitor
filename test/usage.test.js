@@ -1,0 +1,288 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+
+// No test here may reach this machine's real credentials or services: every reader gets a
+// temporary folder and a stand-in fetch, and the default Claude folder points nowhere.
+process.env.CLAUDE_CONFIG_DIR = path.join(os.tmpdir(), 'codex-monitor-no-claude');
+
+const { readCodexUsage, readClaudeUsage, readGeminiUsage, describeUsage, timeLeft } = require('../src/usage');
+const { UsageBar } = require('../src/usage-bar');
+
+const now = Date.parse('2026-10-07T12:00:00.000Z');
+const HOUR = 3600000;
+const DAY = 24 * HOUR;
+const tokenCount = (at, rateLimits) => JSON.stringify({
+  timestamp: new Date(at).toISOString(), type: 'event_msg', payload: { type: 'token_count', info: {}, rate_limits: rateLimits }
+});
+
+function writeRollout(sessionsDir, name, mtime, lines) {
+  const directory = path.join(sessionsDir, '2026', '10', '07');
+  fs.mkdirSync(directory, { recursive: true });
+  const file = path.join(directory, name);
+  fs.writeFileSync(file, lines.join('\n'));
+  fs.utimesSync(file, new Date(mtime), new Date(mtime));
+}
+
+test('Codex usage is the newest limits record of the latest sessions, read from local files', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-usage-'));
+  const sessionsDir = path.join(root, 'sessions');
+  try {
+    assert.deepEqual(await readCodexUsage(sessionsDir, { now }), { state: 'absent' });
+
+    writeRollout(sessionsDir, 'rollout-without-limits.jsonl', now - 30000, [
+      JSON.stringify({ type: 'session_meta', payload: { id: 'a' } })
+    ]);
+    assert.deepEqual(await readCodexUsage(sessionsDir, { now }), { state: 'absent' });
+
+    writeRollout(sessionsDir, 'rollout-older.jsonl', now - 2 * HOUR, [
+      tokenCount(now - 2 * HOUR, {
+        primary: { used_percent: 40, window_minutes: 300, resets_in_seconds: 3 * 3600 },
+        secondary: { used_percent: 70.4, window_minutes: 10080, resets_at: (now + 4 * DAY) / 1000 }
+      })
+    ]);
+    assert.deepEqual(await readCodexUsage(sessionsDir, { now }), { state: 'ok', limits: [
+      { window: 'session', label: 'Sesión (5 h)', percent: 40, resetsAt: now + HOUR },
+      { window: 'week', label: 'Semanal', percent: 70, resetsAt: now + 4 * DAY }
+    ] });
+
+    writeRollout(sessionsDir, 'rollout-newer.jsonl', now - 60000, [
+      tokenCount(now - 10 * 60000, { primary: { used_percent: 97, window_minutes: 10080, resets_at: (now + 3 * DAY) / 1000 }, secondary: null }),
+      tokenCount(now - 60000, { primary: { used_percent: 98, window_minutes: 10080, resets_at: (now + 3 * DAY) / 1000 }, secondary: null }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', content: 'the word "rate_limits" inside a message' } }),
+      tokenCount(now - 30000, { primary: null, secondary: null }),
+      '{"type":"event_msg","payload":{"type":"token_count","rate_limits":'
+    ]);
+    assert.deepEqual(await readCodexUsage(sessionsDir, { now }), { state: 'ok', limits: [
+      { window: 'week', label: 'Semanal', percent: 98, resetsAt: now + 3 * DAY }
+    ] });
+
+    // Once the window has restarted, the old figure no longer counts.
+    assert.deepEqual((await readCodexUsage(sessionsDir, { now: now + 4 * DAY })).limits, [
+      { window: 'week', label: 'Semanal', percent: 0, resetsAt: null }
+    ]);
+    assert.deepEqual(await readCodexUsage(sessionsDir, { now: now + 30 * DAY }), { state: 'absent' });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Claude usage sends the stored token only to Anthropic and reports each failure in words', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-usage-claude-'));
+  const credentialsPath = path.join(root, '.credentials.json');
+  const requests = [];
+  let answer;
+  const fetchImpl = async (url, init) => {
+    requests.push({ url, authorization: init.headers.Authorization, beta: init.headers['anthropic-beta'] });
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
+  const json = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => data });
+  try {
+    assert.deepEqual(await readClaudeUsage({ credentialsPath, fetchImpl }), { state: 'absent' });
+    fs.writeFileSync(credentialsPath, JSON.stringify({ claudeAiOauth: {} }));
+    assert.match((await readClaudeUsage({ credentialsPath, fetchImpl })).message, /sin token/);
+    assert.equal(requests.length, 0);
+
+    fs.writeFileSync(credentialsPath, JSON.stringify({ claudeAiOauth: { accessToken: 'test-token' } }));
+    answer = json({
+      five_hour: { utilization: 41.6, resets_at: new Date(now + 2 * HOUR).toISOString() },
+      seven_day: { utilization: 16, resets_at: new Date(now + 5 * DAY).toISOString() },
+      limits: [
+        { kind: 'session', percent: 41.6 },
+        { kind: 'weekly_all', percent: 16 },
+        { kind: 'weekly_model', percent: 80.2, resets_at: new Date(now + 5 * DAY).toISOString(), scope: { model: { display_name: 'Opus' } } }
+      ]
+    });
+    assert.deepEqual(await readClaudeUsage({ credentialsPath, fetchImpl }), { state: 'ok', limits: [
+      { window: 'session', label: 'Sesión (5 h)', percent: 42, resetsAt: now + 2 * HOUR },
+      { window: 'week', label: 'Semanal', percent: 16, resetsAt: now + 5 * DAY },
+      { window: 'other', label: 'Semanal Opus', percent: 80, resetsAt: now + 5 * DAY }
+    ] });
+    assert.deepEqual(requests, [{ url: 'https://api.anthropic.com/api/oauth/usage', authorization: 'Bearer test-token', beta: 'oauth-2025-04-20' }]);
+
+    answer = json({}, 401);
+    assert.match((await readClaudeUsage({ credentialsPath, fetchImpl })).message, /caducado/);
+    answer = json({}, 503);
+    assert.match((await readClaudeUsage({ credentialsPath, fetchImpl })).message, /respondió 503/);
+    answer = new TypeError('fetch failed');
+    assert.deepEqual(await readClaudeUsage({ credentialsPath, fetchImpl }), { state: 'error', message: 'Sin conexión con Claude: fetch failed' });
+    answer = json({});
+    assert.equal((await readClaudeUsage({ credentialsPath, fetchImpl })).state, 'error');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Gemini usage comes from the local Antigravity backend as used share per model group', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-usage-gemini-'));
+  const antigravityDir = path.join(root, 'antigravity');
+  const requests = [];
+  let answer;
+  const fetchImpl = async (url, init) => {
+    requests.push({ url, token: init.headers['x-antigravity-csrf-token'], body: init.body });
+    return answer;
+  };
+  try {
+    assert.deepEqual(await readGeminiUsage(antigravityDir, { fetchImpl }), { state: 'absent' });
+    fs.mkdirSync(path.join(antigravityDir, 'daemon'), { recursive: true });
+    assert.deepEqual(await readGeminiUsage(antigravityDir, { fetchImpl }), { state: 'absent' });
+    assert.equal(requests.length, 0);
+
+    fs.writeFileSync(path.join(antigravityDir, 'daemon', 'hub_5001.json'), JSON.stringify({ httpPort: 5001, csrfToken: 'local-token' }));
+    answer = { ok: true, status: 200, json: async () => ({ response: { groups: [
+      { displayName: 'Claude and GPT models', buckets: [
+        { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 1 },
+        { bucketId: '3p-5h', window: '5h', remainingFraction: 0.05 }
+      ] },
+      { displayName: 'Gemini Models', buckets: [
+        { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.9701874, resetTime: new Date(now + 6 * DAY).toISOString() },
+        { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.8807496, resetTime: new Date(now + 4 * HOUR).toISOString() },
+        { bucketId: 'gemini-unknown', window: 'daily' }
+      ] }
+    ] } }) };
+    assert.deepEqual(await readGeminiUsage(antigravityDir, { fetchImpl }), { state: 'ok', limits: [
+      { window: 'session', label: 'Gemini Models · 5 h', percent: 12, resetsAt: now + 4 * HOUR },
+      { window: 'week', label: 'Gemini Models · semanal', percent: 3, resetsAt: now + 6 * DAY },
+      { window: 'other', label: 'Claude and GPT models · 5 h', percent: 95, resetsAt: null },
+      { window: 'other', label: 'Claude and GPT models · semanal', percent: 0, resetsAt: null }
+    ] });
+    assert.deepEqual(requests, [{
+      url: 'http://127.0.0.1:5001/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary', token: 'local-token', body: '{}'
+    }]);
+
+    answer = { ok: false, status: 500 };
+    assert.match((await readGeminiUsage(antigravityDir, { fetchImpl })).message, /respondió 500/);
+    answer = { ok: true, status: 200, json: async () => ({}) };
+    assert.equal((await readGeminiUsage(antigravityDir, { fetchImpl })).state, 'error');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a status bar text shows the 5-hour and weekly figures and the time to the weekly reset', () => {
+  const limits = [
+    { window: 'session', label: 'Sesión (5 h)', percent: 42, resetsAt: now + 2 * HOUR },
+    { window: 'week', label: 'Semanal', percent: 16, resetsAt: now + 5 * DAY + 8 * HOUR + 60000 }
+  ];
+  const claude = describeUsage('Claude', limits, now);
+  assert.equal(claude.text, 'Claude 5h 42% · Sem 16% · 5d 8h');
+  assert.equal(claude.level, 'ok');
+  assert.deepEqual(claude.rows.map(({ label, percent }) => ({ label, percent })), [
+    { label: 'Sesión (5 h)', percent: 42 }, { label: 'Semanal', percent: 16 }
+  ]);
+  assert.match(claude.rows[0].reset, /\(2h 0m\)$/);
+
+  const codex = describeUsage('Codex', [{ window: 'week', label: 'Semanal', percent: 98, resetsAt: now + 3 * DAY + 22 * HOUR }], now);
+  assert.equal(codex.text, 'Codex Sem 98% · 3d 22h');
+  assert.equal(codex.level, 'error');
+  assert.equal(describeUsage('Claude', [...limits, { window: 'other', label: 'Semanal Opus', percent: 80, resetsAt: null }], now).level, 'warning');
+  const other = describeUsage('Codex', [{ window: 'other', label: '2 días', percent: 5, resetsAt: null }], now);
+  assert.equal(other.text, 'Codex 5%');
+  assert.equal(other.rows[0].reset, '—');
+
+  assert.equal(timeLeft(0), 'ya');
+  assert.equal(timeLeft(59 * 60000), '59m');
+  assert.equal(timeLeft(3 * HOUR + 5 * 60000), '3h 5m');
+});
+
+function fakeVscode(settings) {
+  const items = [];
+  const listeners = [];
+  return {
+    items,
+    listeners,
+    StatusBarAlignment: { Left: 1 },
+    ThemeColor: class { constructor(id) { this.id = id; } },
+    MarkdownString: class { constructor() { this.value = ''; } appendMarkdown(text) { this.value += text; } },
+    window: {
+      createStatusBarItem(id, alignment, priority) {
+        const item = { id, alignment, priority, visible: false, disposed: false,
+          show() { this.visible = true; }, hide() { this.visible = false; }, dispose() { this.disposed = true; } };
+        items.push(item);
+        return item;
+      }
+    },
+    workspace: {
+      getConfiguration(section) {
+        assert.equal(section, 'codexAgentMonitor.usage');
+        return { get: (key, fallback) => (key in settings ? settings[key] : fallback) };
+      },
+      onDidChangeConfiguration(listener) {
+        listeners.push(listener);
+        return { dispose() { listeners.splice(listeners.indexOf(listener), 1); } };
+      }
+    }
+  };
+}
+
+test('the usage bar shows one item per engine in use, colours the fullest and hides the rest', async () => {
+  const settings = {};
+  const vscode = fakeVscode(settings);
+  const calls = { codex: 0, claude: 0, gemini: 0 };
+  const answers = {
+    codex: { state: 'ok', limits: [{ window: 'week', label: 'Semanal', percent: 98, resetsAt: now + 3 * DAY + 22 * HOUR }] },
+    claude: { state: 'ok', limits: [
+      { window: 'session', label: 'Sesión (5 h)', percent: 42, resetsAt: now + 2 * HOUR },
+      { window: 'other', label: 'Semanal | *Opus*', percent: 80, resetsAt: null }
+    ] },
+    gemini: { state: 'absent' }
+  };
+  let clock = now;
+  const readers = Object.fromEntries(Object.keys(calls).map((id) => [id, async () => { calls[id]++; return answers[id]; }]));
+  const bar = new UsageBar(vscode, { readers, now: () => clock });
+  try {
+    await bar.start();
+    const [codex, claude, gemini] = vscode.items;
+    assert.deepEqual(vscode.items.map(({ id, alignment, priority, command, name }) => ({ id, alignment, priority, command, name })), [
+      { id: 'codexAgentMonitor.usage.codex', alignment: 1, priority: 102, command: 'codexAgentMonitor.refreshUsage', name: 'Uso de Codex' },
+      { id: 'codexAgentMonitor.usage.claude', alignment: 1, priority: 101, command: 'codexAgentMonitor.refreshUsage', name: 'Uso de Claude' },
+      { id: 'codexAgentMonitor.usage.gemini', alignment: 1, priority: 100, command: 'codexAgentMonitor.refreshUsage', name: 'Uso de Gemini' }
+    ]);
+    assert.equal(codex.text, '$(terminal) Codex Sem 98% · 3d 22h');
+    assert.equal(codex.backgroundColor.id, 'statusBarItem.errorBackground');
+    assert.equal(claude.text, '$(sparkle) Claude 5h 42% · 2h 0m');
+    assert.equal(claude.backgroundColor.id, 'statusBarItem.warningBackground');
+    assert.match(claude.tooltip.value, /\| Semanal \\\| \\\*Opus\\\* \| 80% \|/);
+    assert.deepEqual([codex.visible, claude.visible, gemini.visible], [true, true, false]);
+    assert.deepEqual(calls, { codex: 1, claude: 1, gemini: 1 });
+
+    // A tick re-reads the local files and looks again for an absent engine, but does not call Claude before its interval.
+    clock += 60000;
+    answers.gemini = { state: 'error', message: 'Antigravity respondió 500 al pedir la cuota.' };
+    await bar.refresh(false);
+    assert.deepEqual(calls, { codex: 2, claude: 1, gemini: 2 });
+    assert.equal(gemini.text, '$(warning) Gemini');
+    assert.equal(gemini.backgroundColor, undefined);
+    assert.match(gemini.tooltip, /respondió 500/);
+    assert.equal(gemini.visible, true);
+    assert.equal(claude.text, '$(sparkle) Claude 5h 42% · 1h 59m');
+
+    clock += 5 * 60000;
+    answers.gemini = { state: 'ok', limits: [{ window: 'session', label: 'Gemini Models · 5 h', percent: 12, resetsAt: null }] };
+    await bar.refresh(false);
+    assert.deepEqual(calls, { codex: 3, claude: 2, gemini: 3 });
+    assert.equal(gemini.text, '$(star-full) Gemini 5h 12%');
+    assert.equal(gemini.backgroundColor, undefined);
+
+    readers.codex = async () => { calls.codex++; throw new Error('EIO'); };
+    await bar.refresh(true);
+    assert.deepEqual(calls, { codex: 4, claude: 3, gemini: 4 });
+    assert.equal(codex.text, '$(warning) Codex');
+
+    // Leaving an engine out of the setting stops its requests as well as hiding it.
+    settings.engines = ['gemini'];
+    vscode.listeners[0]({ affectsConfiguration: (section) => section === 'codexAgentMonitor.usage' });
+    await bar.refresh(false);
+    assert.deepEqual([codex.visible, claude.visible, gemini.visible], [false, false, true]);
+    assert.deepEqual(calls, { codex: 4, claude: 3, gemini: 5 });
+  } finally {
+    bar.dispose();
+  }
+  assert.deepEqual(vscode.items.map((item) => item.disposed), [true, true, true]);
+  assert.equal(vscode.listeners.length, 0);
+});

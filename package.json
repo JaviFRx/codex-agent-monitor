@@ -1,0 +1,104 @@
+{
+  "name": "codex-agent-monitor",
+  "displayName": "Codex Agent Monitor",
+  "description": "Monitor de conversaciones locales de Codex, Claude Code y Gemini (Antigravity) del proyecto abierto, con el uso de sus límites en la barra de estado.",
+  "version": "0.5.0",
+  "publisher": "JaviFRX",
+  "license": "MIT",
+  "icon": "media/agents.png",
+  "keywords": ["codex", "claude", "gemini", "antigravity", "chat", "agent", "monitor", "usage"],
+  "galleryBanner": {
+    "color": "#1e1e1e",
+    "theme": "dark"
+  },
+  "engines": {
+    "vscode": "^1.106.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./src/extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:codexAgentMonitor.agentsPanel"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "codexAgentMonitorContainer",
+          "title": "Agentes IA",
+          "icon": "media/agents.svg"
+        }
+      ]
+    },
+    "views": {
+      "codexAgentMonitorContainer": [
+        {
+          "id": "codexAgentMonitor.agentsPanel",
+          "name": "Actividad",
+          "type": "webview",
+          "icon": "media/agents.svg"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "codexAgentMonitor.show",
+        "title": "Mostrar agentes",
+        "category": "Codex Monitor"
+      },
+      {
+        "command": "codexAgentMonitor.refresh",
+        "title": "Actualizar agentes",
+        "category": "Codex Monitor",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "codexAgentMonitor.refreshUsage",
+        "title": "Actualizar uso",
+        "category": "Codex Monitor"
+      }
+    ],
+    "configuration": {
+      "title": "Agentes IA",
+      "properties": {
+        "codexAgentMonitor.usage.engines": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["codex", "claude", "gemini"]
+          },
+          "uniqueItems": true,
+          "default": ["codex", "claude", "gemini"],
+          "markdownDescription": "Motores cuyo uso de límites se muestra en la barra de estado. Codex se lee de sus sesiones locales y Gemini del servicio local de Antigravity. Claude usa la credencial local de Claude Code para consultar `api.anthropic.com`; quítalo de la lista para que no se haga esa consulta."
+        },
+        "codexAgentMonitor.usage.refreshMinutes": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "description": "Cada cuántos minutos se consulta el uso de Claude y de Gemini. El de Codex se lee de archivos locales cada minuto."
+        }
+      }
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "codexAgentMonitor.refresh",
+          "when": "view == codexAgentMonitor.agentsPanel",
+          "group": "navigation"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "package": "vsce package --no-dependencies --out codex-agent-monitor.vsix",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.6.0"
+  }
+}
