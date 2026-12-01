@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2
+
+- Un 429 de la API de Claude ya no deja la barra con el aviso: se respeta la cabecera `Retry-After` y, si no llega, se espera cada vez más entre intentos (5, 10, 20, 40 y 60 minutos con el intervalo por defecto). Durante esa espera un clic no lanza otra consulta.
+- Si Claude o Gemini fallan, la barra conserva las últimas cifras con el icono de historial e indica en el tooltip su hora y la del siguiente intento. Un límite cuyo reinicio ya ha pasado se muestra a cero. Sin cifras previas, un 429 muestra un reloj en lugar del aviso.
+- Las ventanas de VS Code comparten la respuesta en el almacenamiento global de la extensión: solo una consulta cada servicio en cada intervalo, y una ventana nueva usa el dato reciente en lugar de preguntar otra vez.
+
 ## 0.5.1
 
 - Un chat de Gemini sigue mostrando el círculo de «en curso» mientras trabaja un subagente que ha lanzado. Antigravity anota la conversación principal como inactiva al delegar, y el monitor la daba por terminada.

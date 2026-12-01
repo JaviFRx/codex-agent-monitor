@@ -42,6 +42,8 @@ La extensión muestra en la barra de estado cuánto llevas gastado de los límit
 
 `codexAgentMonitor.usage.engines` elige qué motores se muestran; quitar uno detiene también sus consultas. `codexAgentMonitor.usage.refreshMinutes` (5 por defecto) fija cada cuánto se consulta el uso de Claude y de Gemini.
 
+Todas las ventanas de VS Code comparten la última respuesta de Claude y de Gemini, así que solo una de ellas consulta cada servicio en cada intervalo y una ventana nueva muestra el dato sin preguntar otra vez. Si un servicio falla, la barra sigue mostrando las últimas cifras con el icono de historial y, al pasar el cursor, la hora de esos datos y la del siguiente intento. Tras cada fallo seguido espera más antes de volver a preguntar: con el intervalo por defecto, 5, 10, 20, 40 y después 60 minutos. Si la API de Claude responde **429** (demasiadas consultas para la cuenta), la barra espera lo que indique la cabecera `Retry-After` o, si no la envía, ese mismo escalonado; mientras tanto, un clic no adelanta la consulta. Sin cifras anteriores, el elemento muestra un reloj en lugar del aviso.
+
 ## Privacidad y otros equipos
 
 El VSIX es local. Para usarlo de forma privada en otros equipos, copia `codex-agent-monitor.vsix` y ejecuta **Extensions: Install from VSIX…** desde la paleta de cada VS Code, o `code --install-extension codex-agent-monitor.vsix`. No es necesario copiar el proyecto ni instalar Node.js.
@@ -50,7 +52,7 @@ La extensión se publica en Marketplace como `JaviFRX.codex-agent-monitor`. Acti
 
 Los títulos se leen de `session_index.jsonl`, en la misma carpeta de datos de Codex. **Editar nombre** utiliza la solicitud `thread/name/set` del servidor local de Codex; requiere la extensión Codex instalada y una conversación local accesible. No modifica el índice directamente ni guarda un alias exclusivo del monitor. Los títulos se actualizan al renombrar un chat y se conservan si el índice deja de estar disponible. Si una conversación aún no figura en el índice, se usa su tarea como título de respaldo. El lápiz y el botón ✓ aparecen al pasar el ratón o enfocar la fila con el teclado.
 
-Los registros de Codex, Claude y Gemini, los extractos de tareas y las filas marcadas **Acabado** permanecen en cada equipo. El monitor no envía esos datos a Settings Sync ni a servicios externos; el cambio de nombre de un chat de Gemini se envía únicamente al servicio de Antigravity en este mismo equipo (`127.0.0.1`). La única petición que sale del equipo es la consulta de uso de Claude a `api.anthropic.com`, descrita arriba, que no incluye ningún dato de tus chats.
+Los registros de Codex, Claude y Gemini, los extractos de tareas y las filas marcadas **Acabado** permanecen en cada equipo. El monitor no envía esos datos a Settings Sync ni a servicios externos; el cambio de nombre de un chat de Gemini se envía únicamente al servicio de Antigravity en este mismo equipo (`127.0.0.1`). La única petición que sale del equipo es la consulta de uso de Claude a `api.anthropic.com`, descrita arriba, que no incluye ningún dato de tus chats. Las cifras de uso que comparten las ventanas se guardan en `usage.json`, dentro del almacenamiento global de la extensión en este equipo, sin la credencial.
 
 ## Desarrollo
 

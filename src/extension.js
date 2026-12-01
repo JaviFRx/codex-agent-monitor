@@ -1,6 +1,7 @@
 'use strict';
 
 const fsp = require('node:fs/promises');
+const path = require('node:path');
 const vscode = require('vscode');
 const { ActivityStore } = require('./activity-store');
 const { MonitorViewProvider } = require('./monitor-view');
@@ -117,8 +118,13 @@ function activate(context) {
 
   store.start();
 
-  // Usage is per account, not per project, so it does not follow the workspace folders.
-  usage = new UsageBar(vscode, { sessionsDir: store.sessionsDir, antigravityDir: store.antigravityDir });
+  // Usage is per account, not per project, so it does not follow the workspace folders. The
+  // extension's global storage is the same for every window, so the windows share one answer.
+  usage = new UsageBar(vscode, {
+    sessionsDir: store.sessionsDir,
+    antigravityDir: store.antigravityDir,
+    sharedFile: context.globalStorageUri ? path.join(context.globalStorageUri.fsPath, 'usage.json') : undefined
+  });
   context.subscriptions.push(
     vscode.commands.registerCommand('codexAgentMonitor.refreshUsage', () => usage.refresh(true)),
     usage

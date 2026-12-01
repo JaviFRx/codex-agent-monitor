@@ -29,6 +29,22 @@ function failure(message) {
   return { state: 'error', message };
 }
 
+// Retry-After holds either seconds or an HTTP date; null when the service did not send it.
+function retryAfterMs(response, now = Date.now()) {
+  const value = response?.headers?.get?.('retry-after');
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? null : Math.max(0, at - now);
+}
+
+// A refusal from a service, with the wait it asked for when it said how long.
+function refusal(message, response, extra = {}) {
+  const wait = retryAfterMs(response);
+  return { ...failure(message), ...extra, ...(wait === null ? {} : { retryAfterMs: wait }) };
+}
+
 async function collectRollouts(directory, cutoff, files) {
   const entries = await fsp.readdir(directory, { withFileTypes: true });
   for (const entry of entries) {
@@ -137,7 +153,9 @@ async function readClaudeUsage({ credentialsPath = claudeCredentialsPath(), fetc
     return failure(`Sin conexión con Claude: ${error.message}`);
   }
   if (response.status === 401) return failure('Token de Claude caducado. Usa Claude Code un momento para que lo renueve.');
-  if (!response.ok) return failure(`La API de Claude respondió ${response.status}.`);
+  // 429: too many requests for this account. The bar stops asking until the service allows it.
+  if (response.status === 429) return refusal('La API de Claude limita las consultas (429).', response, { limited: true });
+  if (!response.ok) return refusal(`La API de Claude respondió ${response.status}.`, response);
   let limits;
   try { limits = claudeLimits(await response.json()); } catch { limits = []; }
   return limits.length ? { state: 'ok', limits } : failure('La API de Claude no devolvió límites.');

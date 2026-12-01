@@ -81,7 +81,9 @@ test('Claude usage sends the stored token only to Anthropic and reports each fai
     if (answer instanceof Error) throw answer;
     return answer;
   };
-  const json = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => data });
+  const json = (data, status = 200, headers = {}) => ({
+    ok: status >= 200 && status < 300, status, headers: { get: (name) => headers[name.toLowerCase()] ?? null }, json: async () => data
+  });
   try {
     assert.deepEqual(await readClaudeUsage({ credentialsPath, fetchImpl }), { state: 'absent' });
     fs.writeFileSync(credentialsPath, JSON.stringify({ claudeAiOauth: {} }));
@@ -108,7 +110,21 @@ test('Claude usage sends the stored token only to Anthropic and reports each fai
     answer = json({}, 401);
     assert.match((await readClaudeUsage({ credentialsPath, fetchImpl })).message, /caducado/);
     answer = json({}, 503);
-    assert.match((await readClaudeUsage({ credentialsPath, fetchImpl })).message, /respondió 503/);
+    assert.deepEqual(await readClaudeUsage({ credentialsPath, fetchImpl }), { state: 'error', message: 'La API de Claude respondió 503.' });
+
+    // A 429 says the account asked too often; Retry-After, in seconds or as a date, says for how long.
+    answer = json({}, 429, { 'retry-after': '120' });
+    assert.deepEqual(await readClaudeUsage({ credentialsPath, fetchImpl }), {
+      state: 'error', message: 'La API de Claude limita las consultas (429).', limited: true, retryAfterMs: 120000
+    });
+    answer = json({}, 429, { 'retry-after': 'pronto' });
+    assert.deepEqual(await readClaudeUsage({ credentialsPath, fetchImpl }), {
+      state: 'error', message: 'La API de Claude limita las consultas (429).', limited: true
+    });
+    answer = json({}, 503, { 'retry-after': new Date(Date.now() + 30 * 60000).toUTCString() });
+    const unavailable = await readClaudeUsage({ credentialsPath, fetchImpl });
+    assert.equal(unavailable.limited, undefined);
+    assert.ok(unavailable.retryAfterMs > 29 * 60000 && unavailable.retryAfterMs <= 30 * 60000, String(unavailable.retryAfterMs));
     answer = new TypeError('fetch failed');
     assert.deepEqual(await readClaudeUsage({ credentialsPath, fetchImpl }), { state: 'error', message: 'Sin conexión con Claude: fetch failed' });
     answer = json({});
@@ -285,4 +301,125 @@ test('the usage bar shows one item per engine in use, colours the fullest and hi
   }
   assert.deepEqual(vscode.items.map((item) => item.disposed), [true, true, true]);
   assert.equal(vscode.listeners.length, 0);
+});
+
+const CLAUDE_OK = { state: 'ok', limits: [
+  { window: 'session', label: 'Sesión (5 h)', percent: 42, resetsAt: now + 2 * HOUR },
+  { window: 'week', label: 'Semanal', percent: 16, resetsAt: now + 5 * DAY }
+] };
+const CLAUDE_429 = { state: 'error', message: 'La API de Claude limita las consultas (429).', limited: true };
+
+test('a refused service keeps its last figures and is asked less often, never sooner than it asked', async () => {
+  const vscode = fakeVscode({ engines: ['claude'] });
+  let clock = now;
+  let answer = CLAUDE_OK;
+  const calls = [];
+  const bar = new UsageBar(vscode, { readers: { claude: async () => { calls.push((clock - now) / 60000); return answer; } }, now: () => clock });
+  // One tick a minute, as the timer does, until `minutes` after the start.
+  const runUntil = async (minutes) => {
+    while (clock < now + minutes * 60000) { clock += 60000; await bar.refresh(false); }
+  };
+  try {
+    await bar.start();
+    const claude = vscode.items[1];
+    assert.equal(claude.text, '$(sparkle) Claude 5h 42% · Sem 16% · 5d 0h');
+
+    answer = CLAUDE_429;
+    await runUntil(5);
+    assert.deepEqual(calls, [0, 5]);
+    assert.equal(claude.text, '$(sparkle) Claude 5h 42% · Sem 16% · 4d 23h $(history)');
+    assert.match(claude.tooltip.value, /_Datos de las \d\d:\d\d · La API de Claude limita las consultas \\\(429\\\) · siguiente intento a las \d\d:\d\d_$/);
+
+    // A click does not cut short the wait after a 429, which doubles on each refusal up to an hour.
+    await bar.refresh(true);
+    await runUntil(200);
+    assert.deepEqual(calls, [0, 5, 10, 20, 40, 80, 140, 200]);
+    // The 5-hour window has reset since the last figures, so it counts from zero again.
+    assert.equal(claude.text, '$(sparkle) Claude 5h 0% · Sem 16% · 4d 20h $(history)');
+
+    // When the service says how long to wait, that is the wait.
+    answer = { ...CLAUDE_429, retryAfterMs: 90 * 60000 };
+    await runUntil(349);
+    assert.deepEqual(calls.slice(-2), [200, 260]);
+    answer = CLAUDE_OK;
+    await runUntil(350);
+    assert.deepEqual(calls.slice(-1), [350]);
+    assert.equal(claude.text, '$(sparkle) Claude 5h 0% · Sem 16% · 4d 18h');
+    assert.match(claude.tooltip.value, /_Actualizado .* · clic para actualizar_$/);
+
+    // An answer resets the count, and after other failures a click may try sooner.
+    answer = { state: 'error', message: 'La API de Claude respondió 503.' };
+    await runUntil(355);
+    assert.deepEqual(calls.slice(-2), [350, 355]);
+    assert.match(claude.tooltip.value, /respondió 503 · siguiente intento a las \d\d:\d\d · clic para actualizar_$/);
+    await bar.refresh(true);
+    assert.deepEqual(calls.slice(-3), [350, 355, 355]);
+  } finally {
+    bar.dispose();
+  }
+});
+
+test('a service that refuses before its first answer shows a clock, not a warning', async () => {
+  const vscode = fakeVscode({ engines: ['claude'] });
+  const bar = new UsageBar(vscode, { readers: { claude: async () => CLAUDE_429 }, now: () => now });
+  try {
+    await bar.start();
+    const claude = vscode.items[1];
+    assert.equal(claude.text, '$(clock) Claude');
+    assert.equal(claude.visible, true);
+    assert.match(claude.tooltip, /^La API de Claude limita las consultas \(429\)\. Siguiente intento a las \d\d:\d\d\.$/);
+  } finally {
+    bar.dispose();
+  }
+});
+
+test('the windows share one answer per service, and its wait, through the shared file', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-usage-shared-'));
+  const sharedFile = path.join(root, 'globalStorage', 'usage.json');
+  let clock = now;
+  let answer = CLAUDE_OK;
+  const calls = { first: 0, second: 0 };
+  const windows = {};
+  for (const name of Object.keys(calls)) {
+    const vscode = fakeVscode({ engines: ['claude'] });
+    windows[name] = { vscode, bar: new UsageBar(vscode, { sharedFile, now: () => clock, readers: { claude: async () => { calls[name]++; return answer; } } }) };
+  }
+  const tickUntil = async (minutes) => {
+    while (clock < now + minutes * 60000) {
+      clock += 60000;
+      await windows.first.bar.refresh(false);
+      await windows.second.bar.refresh(false);
+    }
+  };
+  try {
+    await windows.first.bar.start();
+    // A window opened a minute later shows the first one's answer without asking again.
+    clock += 60000;
+    await windows.second.bar.start();
+    assert.deepEqual(calls, { first: 1, second: 0 });
+    assert.equal(windows.second.vscode.items[1].text, '$(sparkle) Claude 5h 42% · Sem 16% · 4d 23h');
+
+    await tickUntil(5);
+    assert.deepEqual(calls, { first: 2, second: 0 });
+
+    // The first window meets the 429; the second waits just as long, even on a click.
+    answer = CLAUDE_429;
+    await tickUntil(10);
+    await windows.second.bar.refresh(true);
+    assert.deepEqual(calls, { first: 3, second: 0 });
+    assert.equal(windows.second.vscode.items[1].text, '$(sparkle) Claude 5h 42% · Sem 16% · 4d 23h $(history)');
+    await tickUntil(24);
+    assert.deepEqual(calls, { first: 4, second: 0 });
+
+    // A damaged file is ignored: each window goes on with what it already knows, and rewrites it.
+    fs.writeFileSync(sharedFile, '{ no es JSON');
+    answer = CLAUDE_OK;
+    clock += 60000;
+    await windows.second.bar.refresh(false);
+    assert.deepEqual(calls, { first: 4, second: 1 });
+    assert.equal(JSON.parse(fs.readFileSync(sharedFile, 'utf8')).claude.result.state, 'ok');
+  } finally {
+    for (const { bar } of Object.values(windows)) bar.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
