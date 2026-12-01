@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3
+
+- El uso de Codex vuelve a aparecer cuando las sesiones modificadas más recientemente no anotan límites (chats importados o retomados, con `rate_limits: null`). Antes solo se miraban las tres sesiones más recientes y, si ninguna tenía límites, el elemento de Codex se ocultaba. Ahora se busca hacia atrás en las sesiones de la última semana hasta dar con el registro más reciente, y lo ya leído de cada archivo se recuerda mientras no cambie.
+
 ## 0.5.2
 
 - Un 429 de la API de Claude ya no deja la barra con el aviso: se respeta la cabecera `Retry-After` y, si no llega, se espera cada vez más entre intentos (5, 10, 20, 40 y 60 minutos con el intervalo por defecto). Durante esa espera un clic no lanza otra consulta.

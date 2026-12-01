@@ -36,7 +36,7 @@ En el primer uso se incorporan los chats principales con actividad en las últim
 
 La extensión muestra en la barra de estado cuánto llevas gastado de los límites de cada motor, por ejemplo **Codex Sem 98% · 3d 22h**, **Claude 5h 42% · Sem 16% · 5d 8h** y **Gemini 5h 46% · Sem 11% · 6d 23h**: el porcentaje usado de la ventana de 5 horas y de la semanal, y el tiempo que falta para el reinicio semanal. El fondo pasa a aviso desde el 75 % y a error desde el 90 % del límite más lleno. Al pasar el cursor se ven todos los límites con su hora de reinicio; un clic los actualiza. Solo aparecen los motores que usas en ese equipo, y cada elemento se puede ocultar desde el menú contextual de la barra.
 
-- **Codex** se lee de los archivos locales de sesión, donde Codex anota sus límites tras cada respuesta; no hace ninguna petición. Se actualiza cada minuto y refleja el último turno de Codex.
+- **Codex** se lee de los archivos locales de sesión, donde Codex anota sus límites tras cada respuesta; no hace ninguna petición. Se actualiza cada minuto y refleja el último turno de Codex con límites: las sesiones importadas o retomadas que no los anotan se saltan.
 - **Gemini** se pide al servicio local de Antigravity (`127.0.0.1`), que debe estar en ejecución. El elemento agrupa los modelos Gemini; los demás grupos de modelos de Antigravity aparecen al pasar el cursor.
 - **Claude** se consulta a `api.anthropic.com` con la credencial que Claude Code guarda en `.credentials.json` (en `CLAUDE_CONFIG_DIR` o `~/.claude`). La credencial solo se envía a esa dirección. Si Claude Code la guarda en el llavero del sistema en lugar de en ese archivo, el elemento no aparece.
 

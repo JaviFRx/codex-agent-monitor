@@ -14,7 +14,9 @@ const GEMINI_QUOTA_METHOD = 'exa.language_server_pb.LanguageServerService/Retrie
 const NETWORK_TIMEOUT_MS = 10000;
 const CODEX_LOOKBACK_MS = 8 * 24 * 60 * 60 * 1000;
 const CODEX_TAIL_BYTES = 512 * 1024;
-const CODEX_CANDIDATES = 3;
+const CODEX_MAX_FILES = 40;
+// What the tail of each session file held, by path, while its size and date stay the same.
+const codexTailCache = new Map();
 
 function toTime(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value < 1e12 ? value * 1000 : value;
@@ -95,23 +97,35 @@ function codexLimit(entry, at, now) {
   return resetsAt !== null && resetsAt <= now ? limit(window, label, 0, null) : limit(window, label, entry.used_percent, resetsAt);
 }
 
-// Reads only local session files; the newest record among the latest sessions wins.
-async function readCodexUsage(sessionsDir, { now = Date.now() } = {}) {
+// Reads only local session files; the newest limits record wins. Recent sessions may hold none
+// (imported chats, or a resumed one whose records say `rate_limits: null`), so the search goes on
+// to older ones until no older file can hold a newer record.
+async function readCodexUsage(sessionsDir, { now = Date.now(), cache = codexTailCache } = {}) {
   const files = [];
   try { await collectRollouts(sessionsDir, now - CODEX_LOOKBACK_MS, files); } catch (error) {
     if (error.code === 'ENOENT') return { state: 'absent' };
     return failure(`No se pudieron leer las sesiones de Codex: ${error.code || error.name}`);
   }
   files.sort((a, b) => b.mtime - a.mtime);
+  const seen = new Set();
   let latest = null;
-  for (const file of files.slice(0, CODEX_CANDIDATES)) {
-    try {
-      const found = await lastRateLimits(file);
-      if (found && (!latest || found.at > latest.at)) latest = found;
-    } catch (error) {
-      if (error.code !== 'ENOENT') return failure(`No se pudieron leer las sesiones de Codex: ${error.code || error.name}`);
+  for (const file of files.slice(0, CODEX_MAX_FILES)) {
+    // A file changed before the newest record found cannot hold a newer one.
+    if (latest && file.mtime < latest.at) break;
+    seen.add(file.path);
+    let cached = cache.get(file.path);
+    if (!cached || cached.mtime !== file.mtime || cached.size !== file.size) {
+      try {
+        cached = { mtime: file.mtime, size: file.size, found: await lastRateLimits(file) };
+      } catch (error) {
+        if (error.code === 'ENOENT') continue;
+        return failure(`No se pudieron leer las sesiones de Codex: ${error.code || error.name}`);
+      }
+      cache.set(file.path, cached);
     }
+    if (cached.found && (!latest || cached.found.at > latest.at)) latest = cached.found;
   }
+  for (const key of cache.keys()) if (!seen.has(key)) cache.delete(key);
   if (!latest) return { state: 'absent' };
   const limits = [latest.limits.primary, latest.limits.secondary].map((entry) => codexLimit(entry, latest.at, now)).filter(Boolean);
   return limits.length ? { state: 'ok', limits } : { state: 'absent' };

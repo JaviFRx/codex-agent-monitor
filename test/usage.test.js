@@ -71,6 +71,35 @@ test('Codex usage is the newest limits record of the latest sessions, read from 
   }
 });
 
+test('Codex usage looks past recent sessions without limits, and stops once no older one can be newer', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-usage-'));
+  const sessionsDir = path.join(root, 'sessions');
+  const cache = new Map();
+  try {
+    writeRollout(sessionsDir, 'rollout-with-limits.jsonl', now - 3 * HOUR, [
+      tokenCount(now - 3 * HOUR, { primary: { used_percent: 78, window_minutes: 10080, resets_at: (now + 2 * DAY) / 1000 }, secondary: null })
+    ]);
+    // Imported or resumed chats changed later, whose records carry no limits.
+    for (let index = 0; index < 5; index++) {
+      writeRollout(sessionsDir, `rollout-imported-${index}.jsonl`, now - (index + 1) * 60000, [
+        tokenCount(now - (index + 1) * 60000, null)
+      ]);
+    }
+    writeRollout(sessionsDir, 'rollout-older-limits.jsonl', now - 5 * HOUR, [
+      tokenCount(now - 5 * HOUR, { primary: { used_percent: 50, window_minutes: 10080, resets_at: (now + 2 * DAY) / 1000 }, secondary: null })
+    ]);
+    const expected = { state: 'ok', limits: [{ window: 'week', label: 'Semanal', percent: 78, resetsAt: now + 2 * DAY }] };
+    assert.deepEqual(await readCodexUsage(sessionsDir, { now, cache }), expected);
+    // The file older than the record found is never opened.
+    assert.equal(cache.has(path.join(sessionsDir, '2026', '10', '07', 'rollout-older-limits.jsonl')), false);
+    assert.equal(cache.size, 6);
+    // A second read answers from the cache.
+    assert.deepEqual(await readCodexUsage(sessionsDir, { now, cache }), expected);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('Claude usage sends the stored token only to Anthropic and reports each failure in words', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-usage-claude-'));
   const credentialsPath = path.join(root, '.credentials.json');
