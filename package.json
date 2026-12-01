@@ -5,6 +5,10 @@
   "version": "0.5.1",
   "publisher": "JaviFRX",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JaviFRx/codex-agent-monitor.git"
+  },
   "icon": "media/agents.png",
   "keywords": ["codex", "claude", "gemini", "antigravity", "chat", "agent", "monitor", "usage"],
   "galleryBanner": {
