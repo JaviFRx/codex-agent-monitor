@@ -4,10 +4,9 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { readCodexUsage, readClaudeUsage, readGeminiUsage, describeUsage } = require('./usage');
 
-// Left to right in the status bar. Codex is read from local files on every tick; the other two
-// ask a service, so they wait for the configured interval.
+// Left to right in the status bar. Each one asks a service, so it waits for the configured interval.
 const ENGINES = [
-  { id: 'codex', name: 'Codex', icon: 'terminal', priority: 102, local: true },
+  { id: 'codex', name: 'Codex', icon: 'terminal', priority: 102 },
   { id: 'claude', name: 'Claude', icon: 'sparkle', priority: 101 },
   { id: 'gemini', name: 'Gemini', icon: 'star-full', priority: 100 }
 ];
@@ -48,13 +47,14 @@ function isRecord(value) {
 
 class UsageBar {
   // With `sharedFile`, every VS Code window uses the same answers, so only one of them asks each
-  // service per interval. Without it, each window keeps its own.
-  constructor(vscode, { sessionsDir, antigravityDir, readers, now = Date.now, sharedFile } = {}) {
+  // service per interval. Without it, each window keeps its own. `codexExecutable` gives the
+  // Codex extension's binary, or nothing when it is not installed.
+  constructor(vscode, { sessionsDir, antigravityDir, codexExecutable, readers, now = Date.now, sharedFile } = {}) {
     this.vscode = vscode;
     this.now = now;
     this.sharedFile = sharedFile;
     this.readers = readers || {
-      codex: () => readCodexUsage(sessionsDir, { now: this.now() }),
+      codex: () => readCodexUsage(sessionsDir, { now: this.now(), executable: codexExecutable?.() }),
       claude: () => readClaudeUsage(),
       gemini: () => readGeminiUsage(antigravityDir)
     };
@@ -100,12 +100,12 @@ class UsageBar {
       }
       let record = this.records.get(engine.id);
       // Another window may have asked the service since; its answer saves a request.
-      const other = engine.local ? undefined : shared[engine.id];
+      const other = shared[engine.id];
       if (isRecord(other) && other.fetchedAt > (record?.fetchedAt ?? -Infinity)) record = other;
       const now = this.now();
-      if (this.isDue(engine, record, force, interval, now)) {
+      if (this.isDue(record, force, interval, now)) {
         record = await this.read(engine, record, interval, now);
-        if (!engine.local) changes[engine.id] = record;
+        changes[engine.id] = record;
       }
       if (record) this.records.set(engine.id, record);
       else this.records.delete(engine.id);
@@ -114,11 +114,10 @@ class UsageBar {
     if (this.sharedFile && Object.keys(changes).length) await this.writeShared(changes);
   }
 
-  // Codex is local and read on every tick. A service is asked when its interval is over or on a
-  // click, never before the wait that follows a failure; and a click does not cut short a wait
-  // that the service itself asked for.
-  isDue(engine, record, force, interval, now) {
-    if (engine.local || !record) return true;
+  // A service is asked when its interval is over or on a click, never before the wait that
+  // follows a failure; and a click does not cut short a wait that the service itself asked for.
+  isDue(record, force, interval, now) {
+    if (!record) return true;
     if (record.retryAt) return now >= record.retryAt || (force && !record.hold);
     return force || now - record.fetchedAt >= interval;
   }
@@ -131,8 +130,6 @@ class UsageBar {
     if (result.state === 'ok') {
       return { fetchedAt: now, result, lastGood: { limits: result.limits, at: now }, failures: 0, retryAt: null, hold: false };
     }
-    // Local files have nothing to wait for, and an old figure would hide that they cannot be read.
-    if (engine.local) return { fetchedAt: now, result, lastGood: null, failures: 0, retryAt: null, hold: false };
     const failures = (record?.failures ?? 0) + 1;
     return {
       fetchedAt: now,

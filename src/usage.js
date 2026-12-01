@@ -4,6 +4,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { requestAntigravity } = require('./antigravity');
+const { requestCodexAppServer } = require('./codex-app-server');
 
 // Each reader returns { state: 'ok', limits }, { state: 'absent' } when that engine is not in
 // use on this machine, or { state: 'error', message }. A limit is { window, label, percent,
@@ -85,22 +86,58 @@ async function lastRateLimits(file) {
   }
 }
 
+// Session files write the figures in snake_case and Codex's app-server in camelCase.
 function codexLimit(entry, at, now) {
-  if (typeof entry?.used_percent !== 'number') return null;
-  const minutes = Number(entry.window_minutes) || 0;
+  const used = entry?.used_percent ?? entry?.usedPercent;
+  if (typeof used !== 'number') return null;
+  const minutes = Number(entry.window_minutes ?? entry.windowDurationMins) || 0;
   const window = minutes === 300 ? 'session' : minutes === 10080 ? 'week' : 'other';
   const label = window === 'session' ? 'Sesión (5 h)' : window === 'week' ? 'Semanal'
     : minutes >= 1440 ? `${Math.round(minutes / 1440)} días` : `${Math.round(minutes / 60)} h`;
-  const resetsAt = typeof entry.resets_at === 'number' ? entry.resets_at * 1000
+  const resetsAtSeconds = entry.resets_at ?? entry.resetsAt;
+  const resetsAt = typeof resetsAtSeconds === 'number' ? resetsAtSeconds * 1000
     : typeof entry.resets_in_seconds === 'number' ? at + entry.resets_in_seconds * 1000 : null;
   // Past its reset the window has started again, and nothing has been spent in it since.
-  return resetsAt !== null && resetsAt <= now ? limit(window, label, 0, null) : limit(window, label, entry.used_percent, resetsAt);
+  return resetsAt !== null && resetsAt <= now ? limit(window, label, 0, null) : limit(window, label, used, resetsAt);
 }
 
-// Reads only local session files; the newest limits record wins. Recent sessions may hold none
-// (imported chats, or a resumed one whose records say `rate_limits: null`), so the search goes on
-// to older ones until no older file can hold a newer record.
-async function readCodexUsage(sessionsDir, { now = Date.now(), cache = codexTailCache } = {}) {
+// The account's limits as the app-server reports them: the general `codex` bucket feeds the
+// status bar text, and any other bucket (a model with its own limit) appears in the tooltip.
+function codexLiveLimits(data, now) {
+  const byId = data?.rateLimitsByLimitId;
+  const buckets = (byId && typeof byId === 'object' ? Object.values(byId) : []).filter((bucket) => bucket && typeof bucket === 'object');
+  if (!buckets.length && data?.rateLimits && typeof data.rateLimits === 'object') buckets.push(data.rateLimits);
+  const main = buckets.find((bucket) => bucket.limitId === 'codex') || buckets[0];
+  const limits = [];
+  for (const bucket of main ? [main, ...buckets.filter((other) => other !== main)] : []) {
+    for (const entry of [bucket.primary, bucket.secondary]) {
+      const found = codexLimit(entry, now, now);
+      if (!found) continue;
+      limits.push(bucket === main ? found
+        : { ...found, window: 'other', label: `${bucket.limitName || bucket.limitId || 'Otro límite'} · ${found.label}` });
+    }
+  }
+  return limits;
+}
+
+// Codex is in use on this machine when it has a sessions folder. With the Codex extension's
+// binary, its app-server asks the account's current limits, as the Codex app does; without it,
+// the last limits Codex wrote into a session file are the best there is.
+async function readCodexUsage(sessionsDir, { now = Date.now(), cache = codexTailCache, executable, request = requestCodexAppServer } = {}) {
+  if (!executable) return readCodexSessionUsage(sessionsDir, { now, cache });
+  try { await fsp.access(sessionsDir); } catch { return { state: 'absent' }; }
+  let data;
+  try { data = await request(executable, 'account/rateLimits/read', undefined, { task: 'consultar el uso' }); } catch (error) {
+    return failure(error.message);
+  }
+  const limits = codexLiveLimits(data, now);
+  return limits.length ? { state: 'ok', limits } : failure('Codex no devolvió límites de uso.');
+}
+
+// The newest limits record in the local session files. Recent sessions may hold none (imported
+// chats, and newer Codex versions write `rate_limits: null`), so the search goes on to older ones
+// until no older file can hold a newer record.
+async function readCodexSessionUsage(sessionsDir, { now, cache }) {
   const files = [];
   try { await collectRollouts(sessionsDir, now - CODEX_LOOKBACK_MS, files); } catch (error) {
     if (error.code === 'ENOENT') return { state: 'absent' };

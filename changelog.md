@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.4
+
+- El uso de Codex se pide en vivo al `codex app-server` de la extensión de Codex (`account/rateLimits/read`), como hace la app de Codex. Las versiones recientes de Codex ya no anotan los límites en los archivos de sesión, así que la barra mostraba la última cifra anotada, que podía tener días: por ejemplo, 78 % cuando la cuenta ya estaba al 100 %.
+- Codex se consulta como Claude y Gemini: cada `refreshMinutes`, con la respuesta compartida entre ventanas y la misma espera tras un fallo, durante la que se conservan las últimas cifras. Si la cuenta tiene límites propios de algún modelo, aparecen al pasar el cursor.
+- Sin la extensión de Codex instalada, se sigue leyendo el último registro de los archivos de sesión.
+
 ## 0.5.3
 
 - El uso de Codex vuelve a aparecer cuando las sesiones modificadas más recientemente no anotan límites (chats importados o retomados, con `rate_limits: null`). Antes solo se miraban las tres sesiones más recientes y, si ninguna tenía límites, el elemento de Codex se ocultaba. Ahora se busca hacia atrás en las sesiones de la última semana hasta dar con el registro más reciente, y lo ya leído de cada archivo se recuerda mientras no cambie.

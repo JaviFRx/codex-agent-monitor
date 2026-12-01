@@ -100,6 +100,62 @@ test('Codex usage looks past recent sessions without limits, and stops once no o
   }
 });
 
+test('with the Codex extension, Codex usage is asked live to its app-server', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-usage-live-'));
+  const sessionsDir = path.join(root, 'sessions');
+  const requests = [];
+  let answer;
+  const request = async (executable, method, params, options) => {
+    requests.push({ executable, method, params, task: options.task });
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
+  const resetsAt = (now + 21 * HOUR) / 1000;
+  const bucket = (limitId, limitName, primary, secondary = null) => ({ limitId, limitName, primary, secondary, credits: null, planType: 'prolite' });
+  try {
+    // Codex has never run on this machine: nothing to ask.
+    assert.deepEqual(await readCodexUsage(sessionsDir, { now, executable: 'codex.exe', request }), { state: 'absent' });
+    assert.equal(requests.length, 0);
+    // A session file with an old figure, which the live answer must win over.
+    writeRollout(sessionsDir, 'rollout-old.jsonl', now - DAY, [
+      tokenCount(now - DAY, { primary: { used_percent: 78, window_minutes: 10080, resets_at: resetsAt }, secondary: null })
+    ]);
+
+    answer = {
+      rateLimits: bucket('codex', null, { usedPercent: 100, windowDurationMins: 10080, resetsAt }),
+      rateLimitsByLimitId: {
+        spark: bucket('spark', 'GPT Spark', { usedPercent: 12.4, windowDurationMins: 300, resetsAt: (now + HOUR) / 1000 }),
+        codex: bucket('codex', null, { usedPercent: 100, windowDurationMins: 10080, resetsAt })
+      }
+    };
+    assert.deepEqual(await readCodexUsage(sessionsDir, { now, executable: 'codex.exe', request }), { state: 'ok', limits: [
+      { window: 'week', label: 'Semanal', percent: 100, resetsAt: now + 21 * HOUR },
+      { window: 'other', label: 'GPT Spark · Sesión (5 h)', percent: 12, resetsAt: now + HOUR }
+    ] });
+    assert.deepEqual(requests, [{ executable: 'codex.exe', method: 'account/rateLimits/read', params: undefined, task: 'consultar el uso' }]);
+
+    // Without the per-limit view, the single bucket is used.
+    answer = { rateLimits: bucket('codex', null, { usedPercent: 40, windowDurationMins: 300, resetsAt: (now + HOUR) / 1000 }, { usedPercent: 70, windowDurationMins: 10080, resetsAt }) };
+    assert.deepEqual((await readCodexUsage(sessionsDir, { now, executable: 'codex.exe', request })).limits, [
+      { window: 'session', label: 'Sesión (5 h)', percent: 40, resetsAt: now + HOUR },
+      { window: 'week', label: 'Semanal', percent: 70, resetsAt: now + 21 * HOUR }
+    ]);
+
+    answer = { rateLimits: null, rateLimitsByLimitId: null };
+    assert.deepEqual(await readCodexUsage(sessionsDir, { now, executable: 'codex.exe', request }), { state: 'error', message: 'Codex no devolvió límites de uso.' });
+    answer = new Error('Codex no pudo consultar el uso: not signed in');
+    assert.deepEqual(await readCodexUsage(sessionsDir, { now, executable: 'codex.exe', request }), { state: 'error', message: 'Codex no pudo consultar el uso: not signed in' });
+
+    // Without the Codex extension, the session files are all there is.
+    assert.deepEqual((await readCodexUsage(sessionsDir, { now, request })).limits, [
+      { window: 'week', label: 'Semanal', percent: 78, resetsAt: now + 21 * HOUR }
+    ]);
+    assert.equal(requests.length, 4);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('Claude usage sends the stored token only to Anthropic and reports each failure in words', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-usage-claude-'));
   const credentialsPath = path.join(root, '.credentials.json');
@@ -296,11 +352,11 @@ test('the usage bar shows one item per engine in use, colours the fullest and hi
     assert.deepEqual([codex.visible, claude.visible, gemini.visible], [true, true, false]);
     assert.deepEqual(calls, { codex: 1, claude: 1, gemini: 1 });
 
-    // A tick re-reads the local files and looks again for an absent engine, but does not call Claude before its interval.
+    // A tick looks again for an absent engine, but does not ask Codex or Claude before their interval.
     clock += 60000;
     answers.gemini = { state: 'error', message: 'Antigravity respondió 500 al pedir la cuota.' };
     await bar.refresh(false);
-    assert.deepEqual(calls, { codex: 2, claude: 1, gemini: 2 });
+    assert.deepEqual(calls, { codex: 1, claude: 1, gemini: 2 });
     assert.equal(gemini.text, '$(warning) Gemini');
     assert.equal(gemini.backgroundColor, undefined);
     assert.match(gemini.tooltip, /respondió 500/);
@@ -310,21 +366,23 @@ test('the usage bar shows one item per engine in use, colours the fullest and hi
     clock += 5 * 60000;
     answers.gemini = { state: 'ok', limits: [{ window: 'session', label: 'Gemini Models · 5 h', percent: 12, resetsAt: null }] };
     await bar.refresh(false);
-    assert.deepEqual(calls, { codex: 3, claude: 2, gemini: 3 });
+    assert.deepEqual(calls, { codex: 2, claude: 2, gemini: 3 });
     assert.equal(gemini.text, '$(star-full) Gemini 5h 12%');
     assert.equal(gemini.backgroundColor, undefined);
 
-    readers.codex = async () => { calls.codex++; throw new Error('EIO'); };
+    // A Codex that cannot be asked keeps its last figures, like the other services.
+    readers.codex = async () => { calls.codex++; throw new Error('Codex tardó demasiado en consultar el uso.'); };
     await bar.refresh(true);
-    assert.deepEqual(calls, { codex: 4, claude: 3, gemini: 4 });
-    assert.equal(codex.text, '$(warning) Codex');
+    assert.deepEqual(calls, { codex: 3, claude: 3, gemini: 4 });
+    assert.equal(codex.text, '$(terminal) Codex Sem 98% · 3d 21h $(history)');
+    assert.match(codex.tooltip.value, /Codex tardó demasiado en consultar el uso/);
 
     // Leaving an engine out of the setting stops its requests as well as hiding it.
     settings.engines = ['gemini'];
     vscode.listeners[0]({ affectsConfiguration: (section) => section === 'codexAgentMonitor.usage' });
     await bar.refresh(false);
     assert.deepEqual([codex.visible, claude.visible, gemini.visible], [false, false, true]);
-    assert.deepEqual(calls, { codex: 4, claude: 3, gemini: 5 });
+    assert.deepEqual(calls, { codex: 3, claude: 3, gemini: 5 });
   } finally {
     bar.dispose();
   }

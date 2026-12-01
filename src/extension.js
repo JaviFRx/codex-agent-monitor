@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const vscode = require('vscode');
@@ -88,6 +89,17 @@ async function renameThread(id) {
   await store.refresh();
 }
 
+function installedCodexExecutable() {
+  const codex = vscode.extensions.getExtension('openai.chatgpt');
+  if (!codex) return null;
+  try {
+    const file = codexExecutable(codex.extensionPath);
+    return fs.existsSync(file) ? file : null;
+  } catch {
+    return null;
+  }
+}
+
 function activate(context) {
   let provider;
   store = new ActivityStore({
@@ -123,6 +135,8 @@ function activate(context) {
   usage = new UsageBar(vscode, {
     sessionsDir: store.sessionsDir,
     antigravityDir: store.antigravityDir,
+    // Looked up on every read: an update of the Codex extension moves its binary.
+    codexExecutable: installedCodexExecutable,
     sharedFile: context.globalStorageUri ? path.join(context.globalStorageUri.fsPath, 'usage.json') : undefined
   });
   context.subscriptions.push(
