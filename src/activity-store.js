@@ -154,7 +154,12 @@ function parseClaudeSession(content, filePath, fileMtime) {
     const at = Date.parse(row.timestamp) || 0;
     if (row.type === 'user' && !row.isMeta && row.message?.role === 'user') {
       const text = claudePromptText(row.message);
-      if (text === null || !text.trim()) continue;
+      if (text === null) {
+        if (lastTurn) lastTurn.status = 'running';
+        if (at) lastEventAt = Math.max(lastEventAt, at);
+        continue;
+      }
+      if (!text.trim()) continue;
       if (text.startsWith('[Request interrupted')) {
         if (lastTurn) lastTurn.status = 'aborted';
       } else if (!/<local-command-(stdout|stderr|caveat)>/.test(text)) {
@@ -166,7 +171,13 @@ function parseClaudeSession(content, filePath, fileMtime) {
       }
       if (at) lastEventAt = Math.max(lastEventAt, at);
     } else if (row.type === 'assistant') {
+      // Continuations (including stop-hook retries) need not have a new user prompt.
+      if (lastTurn && (row.message?.stop_reason === 'tool_use'
+        || row.message?.content?.some?.((part) => part?.type === 'tool_use'))) lastTurn.status = 'running';
       if (lastTurn && row.message?.stop_reason && row.message.stop_reason !== 'tool_use') lastTurn.status = 'completed';
+      if (at) lastEventAt = Math.max(lastEventAt, at);
+    } else if (row.type === 'api-request') {
+      if (lastTurn) lastTurn.status = 'running';
       if (at) lastEventAt = Math.max(lastEventAt, at);
     } else if (row.type === 'system' && (row.subtype === 'stop_hook_summary' || row.subtype === 'turn_duration')) {
       if (lastTurn?.status === 'running') lastTurn.status = 'completed';

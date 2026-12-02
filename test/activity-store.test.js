@@ -434,3 +434,24 @@ test('Claude transcripts give engine, cwd, task, custom title over ai-title, and
   assert.equal(parseClaudeSession(lines.concat(done).join('\n'), file, now).status, 'completed');
   assert.equal(parseClaudeSession(JSON.stringify({ type: 'ai-title', aiTitle: 'x' }), file, now), null);
 });
+
+test('Claude continuations reactivate a completed turn without replacing its task', () => {
+  const rows = [
+    { type: 'user', uuid: 'prompt', message: { role: 'user', content: 'Revisa el parser' } },
+    { type: 'assistant', message: { stop_reason: 'end_turn' } },
+    { type: 'system', subtype: 'stop_hook_summary' },
+  ];
+  const parse = (extra) => parseClaudeSession(rows.concat(extra).map(JSON.stringify).join('\n'), 'chat.jsonl', now);
+  for (const activity of [
+    { type: 'api-request', timestamp: '2026-10-07T11:59:00.000Z' },
+    { type: 'assistant', message: { stop_reason: 'tool_use' } },
+    { type: 'assistant', message: { content: [{ type: 'tool_use' }] } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'ok' }] } },
+  ]) {
+    assert.equal(parse(activity).status, 'running');
+    assert.equal(parse(activity).task, 'Revisa el parser');
+    assert.equal(parse([activity, { type: 'assistant', message: { stop_reason: 'end_turn' } }]).status, 'completed');
+  }
+  assert.equal(parse({ type: 'api-request', timestamp: '2026-10-07T11:59:00.000Z' }).updatedAt,
+    Date.parse('2026-10-07T11:59:00.000Z'));
+});
