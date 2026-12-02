@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { parseRollout, parseClaudeSession, buildSnapshot, ActivityStore } = require('../src/activity-store');
+const { parseRollout, parseClaudeSession, buildSnapshot, buildSnapshotAsync, ActivityStore } = require('../src/activity-store');
 
 // Keep the real ~/.claude and ~/.gemini out of every store these tests build.
 process.env.CLAUDE_CONFIG_DIR = path.join(os.tmpdir(), 'codex-monitor-no-claude');
@@ -454,4 +454,47 @@ test('Claude continuations reactivate a completed turn without replacing its tas
   }
   assert.equal(parse({ type: 'api-request', timestamp: '2026-10-07T11:59:00.000Z' }).updatedAt,
     Date.parse('2026-10-07T11:59:00.000Z'));
+});
+
+test('Claude parent stays running while any nested subagent works, including forked transcripts', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-claude-children-'));
+  try {
+    const project = path.join(directory, 'projects', 'test');
+    const children = path.join(project, 'parent', 'subagents');
+    fs.mkdirSync(children, { recursive: true });
+    const write = (file, rows, at = now) => {
+      fs.writeFileSync(file, rows.map(JSON.stringify).join('\n'));
+      fs.utimesSync(file, new Date(at), new Date(at));
+    };
+    write(path.join(project, 'parent.jsonl'), [
+      { type: 'user', uuid: 'prompt', message: { role: 'user', content: 'Catalogos' } },
+      { type: 'assistant', message: { stop_reason: 'end_turn' } },
+    ]);
+    const working = [
+      { type: 'fork-context-ref' },
+      { type: 'assistant', isSidechain: true, message: { stop_reason: 'tool_use' } },
+    ];
+    const done = { type: 'assistant', isSidechain: true, message: { stop_reason: 'end_turn' } };
+    const first = path.join(children, 'agent-one.jsonl');
+    const second = path.join(children, 'agent-two.jsonl');
+    write(first, working);
+    write(second, working.concat(done));
+    const cache = new Map();
+    const snapshot = () => buildSnapshotAsync({ sessionsDir: path.join(directory, 'missing'), claudeDir: path.join(directory, 'projects'), now, cache });
+    let result = await snapshot();
+    assert.equal(result.agents.length, 1);
+    assert.equal(result.agents[0].id, 'parent');
+    assert.equal(result.agents[0].status, 'running');
+    assert.equal(result.agents[0].task, 'Catalogos');
+    write(first, working.concat(done));
+    assert.equal((await snapshot()).agents.length, 0);
+    write(first, working, now - 31 * 60 * 1000);
+    assert.equal((await snapshot()).agents.length, 0);
+    write(first, working);
+    assert.equal((await snapshot()).agents[0].status, 'running');
+    fs.unlinkSync(first);
+    assert.equal((await snapshot()).agents.length, 0);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });

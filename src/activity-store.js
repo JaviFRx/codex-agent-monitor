@@ -136,18 +136,18 @@ function claudeTask(text) {
     .replace(/\[Image[^\]]*\]/g, ' '));
 }
 
-function parseClaudeSession(content, filePath, fileMtime) {
+function parseClaudeSession(content, filePath, fileMtime, subagent = false) {
   let cwd = '';
   let task = '';
   let aiTitle = '';
   let customTitle = '';
-  let lastTurn = null;
+  let lastTurn = subagent ? { id: path.basename(filePath, '.jsonl'), status: 'running' } : null;
   let lastEventAt = 0;
   for (const line of content.split('\n')) {
     if (!line.trim()) continue;
     let row;
     try { row = JSON.parse(line); } catch { continue; }
-    if (row.isSidechain) continue;
+    if (row.isSidechain && !subagent) continue;
     if (!cwd && typeof row.cwd === 'string') cwd = row.cwd;
     if (row.type === 'ai-title' && row.aiTitle) aiTitle = plainText(row.aiTitle);
     if (row.type === 'custom-title' && row.customTitle) customTitle = plainText(row.customTitle);
@@ -233,6 +233,33 @@ async function collectClaudeFilesAsync(projectsDir, roots, cutoff, files) {
       }
     }
   }
+}
+
+async function claudeSubagentActivity(session, now, cache) {
+  const directory = path.join(path.dirname(session.filePath), session.id, 'subagents');
+  let entries;
+  try { entries = await fsp.readdir(directory, { withFileTypes: true }); } catch (error) {
+    if (error.code === 'ENOENT') return 0;
+    throw error;
+  }
+  let activeAt = 0;
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
+    const filePath = path.join(directory, entry.name);
+    try {
+      const stat = await fsp.stat(filePath);
+      if (now - stat.mtimeMs > STALE_TURN_MS) continue;
+      const cached = cache?.get(filePath);
+      const parsed = cached?.mtime === stat.mtimeMs && cached?.size === stat.size
+        ? cached.parsed
+        : parseClaudeSession(await fsp.readFile(filePath, 'utf8'), filePath, stat.mtimeMs, true);
+      cache?.set(filePath, { mtime: stat.mtimeMs, size: stat.size, parsed });
+      if (parsed?.status === 'running') activeAt = Math.max(activeAt, parsed.updatedAt);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  return activeAt;
 }
 
 // Values of Antigravity's run state while the agent is still working on a turn.
@@ -438,7 +465,13 @@ async function scanSessionsAsync({ sessionsDir, claudeDir, antigravityDir, antig
       if (parsed?.engine === 'claude' && parsed.status === 'running' && now - file.mtime > STALE_TURN_MS) {
         parsed = { ...parsed, status: 'completed' };
       }
-      if (parsed && sameWorkspace(parsed.cwd, roots)) keepNewestSession(sessions, parsed);
+      if (parsed && sameWorkspace(parsed.cwd, roots)) {
+        if (parsed.engine === 'claude') {
+          const activeAt = await claudeSubagentActivity(parsed, now, cache);
+          if (activeAt) parsed = { ...parsed, status: 'running', updatedAt: Math.max(parsed.updatedAt, activeAt) };
+        }
+        keepNewestSession(sessions, parsed);
+      }
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
