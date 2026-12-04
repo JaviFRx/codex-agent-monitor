@@ -515,3 +515,42 @@ test('Claude questions wait for an answer and resume after the tool result', () 
   assert.equal(parse([{ type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } }]).status, 'aborted');
   assert.equal(parse([{ type: 'assistant', message: { stop_reason: 'end_turn' } }]).status, 'completed');
 });
+
+test('Codex input requests wait until their matching response, then resume', () => {
+  const events = [meta('chat', 'E:\\Project'), started('one'),
+    row('response_item', { type: 'function_call', name: 'request_user_input', call_id: 'q1' })];
+  const parse = (extra = []) => parseRollout(events.concat(extra).join('\n'), 'chat.jsonl', now);
+  assert.equal(parse().status, 'waiting');
+  assert.equal(parse([row('response_item', { type: 'function_call_output', call_id: 'other', output: '{}' })]).status, 'waiting');
+  assert.equal(parse([row('response_item', { type: 'function_call_output', call_id: 'q1', output: '{}' })]).status, 'running');
+  assert.equal(parse([completed('one')]).status, 'completed');
+  assert.equal(parse([started('two')]).status, 'running');
+});
+
+test('Claude plan approval remains waiting in the store and resumes after approval', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-waiting-'));
+  let store;
+  try {
+    const project = path.join(directory, 'projects', 'test');
+    fs.mkdirSync(project, { recursive: true });
+    const file = path.join(project, 'chat.jsonl');
+    const rows = [
+      { type: 'user', uuid: 'prompt', message: { role: 'user', content: 'Plan' } },
+      { type: 'assistant', message: { stop_reason: 'tool_use', content: [
+        { type: 'tool_use', id: 'plan', name: 'ExitPlanMode', input: {} },
+      ] } },
+    ];
+    fs.writeFileSync(file, rows.map(JSON.stringify).join('\n'));
+    store = new ActivityStore({ sessionsDir: path.join(directory, 'missing'), claudeDir: path.join(directory, 'projects'), now: () => now });
+    await store.refresh();
+    assert.equal(store.getSnapshot().agents[0].status, 'waiting');
+    fs.appendFileSync(file, '\n' + JSON.stringify({ type: 'user', message: { role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'plan', content: 'Approved' },
+    ] } }));
+    await store.refresh();
+    assert.equal(store.getSnapshot().agents[0].status, 'running');
+  } finally {
+    store?.dispose();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

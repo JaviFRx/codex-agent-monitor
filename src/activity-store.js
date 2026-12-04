@@ -76,6 +76,7 @@ function parseRollout(content, filePath, fileMtime) {
   let task = '';
   let lastTurn = null;
   let lastEventAt = fileMtime;
+  const pendingInput = new Set();
   for (const line of lines) {
     if (!line.trim()) continue;
     let row;
@@ -91,8 +92,20 @@ function parseRollout(content, filePath, fileMtime) {
         if (!task || !meta?.parent_thread_id) task = candidate;
       }
     }
+    if (row.type === 'response_item' && lastTurn) {
+      if (payload.type === 'function_call' && /^(?:functions\.)?request_user_input$/.test(payload.name || '')) {
+        pendingInput.add(payload.call_id);
+        lastTurn.status = 'waiting';
+      } else if (payload.type === 'function_call_output' && pendingInput.delete(payload.call_id)) {
+        lastTurn.status = pendingInput.size ? 'waiting' : 'running';
+      }
+      if (row.timestamp) lastEventAt = Date.parse(row.timestamp) || lastEventAt;
+    }
     if (row.type === 'event_msg') {
-      if (payload.type === 'task_started') lastTurn = { id: payload.turn_id, status: 'running' };
+      if (payload.type === 'task_started') {
+        pendingInput.clear();
+        lastTurn = { id: payload.turn_id, status: 'running' };
+      }
       if (payload.type === 'task_complete' && lastTurn?.id === payload.turn_id) lastTurn.status = 'completed';
       if (payload.type === 'turn_aborted' && lastTurn?.id === payload.turn_id) lastTurn.status = 'aborted';
       if (row.timestamp) lastEventAt = Date.parse(row.timestamp) || lastEventAt;
@@ -175,7 +188,7 @@ function parseClaudeSession(content, filePath, fileMtime, subagent = false) {
       if (lastTurn && (row.message?.stop_reason === 'tool_use'
         || row.message?.content?.some?.((part) => part?.type === 'tool_use'))) lastTurn.status = 'running';
       if (lastTurn && row.message?.stop_reason && row.message.stop_reason !== 'tool_use') lastTurn.status = 'completed';
-      if (lastTurn && row.message?.content?.some?.((part) => part?.type === 'tool_use' && part.name === 'AskUserQuestion')) lastTurn.status = 'waiting';
+      if (lastTurn && row.message?.content?.some?.((part) => part?.type === 'tool_use' && ['AskUserQuestion', 'ExitPlanMode'].includes(part.name))) lastTurn.status = 'waiting';
       if (at) lastEventAt = Math.max(lastEventAt, at);
     } else if (row.type === 'api-request') {
       if (lastTurn) lastTurn.status = 'running';
