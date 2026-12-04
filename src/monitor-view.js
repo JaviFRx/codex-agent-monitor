@@ -98,6 +98,12 @@ function createHtml(nonce) {
     .time { flex: none; color: var(--vscode-descriptionForeground); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .state { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 12px; color: var(--vscode-charts-green, #4ec9b0); }
     .state::before { content: ''; display: inline-block; width: 9px; height: 9px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: thinking 900ms linear infinite; animation-delay: var(--spin-delay, 0ms); }
+    .state.waiting { color: var(--vscode-errorForeground, #f14c4c); }
+    .state.waiting::before { width: 10px; height: 10px; border: 0; background: currentColor; animation: none; }
+    @media (prefers-reduced-motion: no-preference) {
+      .state.waiting::before { animation: attention 1200ms ease-in-out infinite; animation-delay: var(--spin-delay, 0ms); }
+    }
+    @keyframes attention { 50% { opacity: .25; } }
     @keyframes thinking { to { transform: rotate(360deg); } }
     body.paused .state::before { animation-play-state: paused; }
     .state-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
@@ -118,7 +124,7 @@ function createHtml(nonce) {
     const syncVisibility = () => document.body.classList.toggle('paused', document.hidden);
     document.addEventListener('visibilitychange', syncVisibility);
     syncVisibility();
-    const states = { running: 'Pensando…', stale: 'Sin actividad', waiting: 'En espera', idle: 'En espera', complete: 'Terminado', error: 'Error' };
+    const states = { running: 'Pensando…', stale: 'Sin actividad', waiting: 'Esperando tu respuesta', idle: 'En espera', complete: 'Terminado', error: 'Error' };
     // Row tag and tooltip name of each engine.
     const engines = { codex: ['Codex', 'Codex'], claude: ['Claude', 'Claude Code'], antigravity: ['Gemini', 'Gemini · Antigravity'] };
     let currentSnapshot = { agents: [] };
@@ -169,12 +175,13 @@ function createHtml(nonce) {
         const engineTag = element('span', 'engine ' + engineName, engineLabel);
         engineTag.setAttribute('aria-hidden', 'true');
         open.append(engineTag, title);
-        if (stateName === 'running') {
-          const state = element('span', 'state');
+        if (stateName === 'running' || stateName === 'waiting') {
+          const state = element('span', stateName === 'waiting' ? 'state waiting' : 'state');
           // Rows are rebuilt on every snapshot; a clock-based phase keeps the spinner turning smoothly.
-          state.style.setProperty('--spin-delay', '-' + (Date.now() % 900) + 'ms');
-          state.append(element('span', 'state-label', 'En curso'));
-          state.title = 'En curso';
+          state.style.setProperty('--spin-delay', '-' + (Date.now() % (stateName === 'waiting' ? 1200 : 900)) + 'ms');
+          const indicatorLabel = stateName === 'waiting' ? states.waiting : 'En curso';
+          state.append(element('span', 'state-label', indicatorLabel));
+          state.title = indicatorLabel;
           open.append(state);
         } else {
           const time = element('span', 'time', relativeTime(agent.updatedAt));

@@ -498,3 +498,20 @@ test('Claude parent stays running while any nested subagent works, including for
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('Claude questions wait for an answer and resume after the tool result', () => {
+  const rows = [
+    { type: 'user', uuid: 'prompt', message: { role: 'user', content: 'Elige mejoras' } },
+    { type: 'assistant', message: { stop_reason: 'tool_use', content: [
+      { type: 'tool_use', id: 'question', name: 'AskUserQuestion', input: { questions: [] } },
+    ] } },
+  ];
+  const parse = (extra = []) => parseClaudeSession(rows.concat(extra).map(JSON.stringify).join('\n'), 'chat.jsonl', now);
+  assert.equal(parse().status, 'waiting');
+  assert.equal(parse([{ type: 'system', subtype: 'turn_duration' }]).status, 'waiting');
+  assert.equal(parse([{ type: 'user', message: { role: 'user', content: [
+    { type: 'tool_result', tool_use_id: 'question', content: 'Simetria' },
+  ] } }]).status, 'running');
+  assert.equal(parse([{ type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } }]).status, 'aborted');
+  assert.equal(parse([{ type: 'assistant', message: { stop_reason: 'end_turn' } }]).status, 'completed');
+});

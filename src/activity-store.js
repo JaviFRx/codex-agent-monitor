@@ -175,6 +175,7 @@ function parseClaudeSession(content, filePath, fileMtime, subagent = false) {
       if (lastTurn && (row.message?.stop_reason === 'tool_use'
         || row.message?.content?.some?.((part) => part?.type === 'tool_use'))) lastTurn.status = 'running';
       if (lastTurn && row.message?.stop_reason && row.message.stop_reason !== 'tool_use') lastTurn.status = 'completed';
+      if (lastTurn && row.message?.content?.some?.((part) => part?.type === 'tool_use' && part.name === 'AskUserQuestion')) lastTurn.status = 'waiting';
       if (at) lastEventAt = Math.max(lastEventAt, at);
     } else if (row.type === 'api-request') {
       if (lastTurn) lastTurn.status = 'running';
@@ -384,7 +385,7 @@ function sameWorkspace(cwd, roots) {
 }
 
 function agentFromSession(session) {
-  const status = session.status === 'running' ? 'running'
+  const status = session.status === 'waiting' ? 'waiting' : session.status === 'running' ? 'running'
     : session.status === 'completed' || session.status === 'aborted' ? 'complete' : 'idle';
   const engine = engineOf(session);
   return {
@@ -402,7 +403,7 @@ function agentFromSession(session) {
 }
 
 function snapshotFromSessions(sessions, files, now) {
-  const agents = [...sessions.values()].filter((session) => session.status === 'running')
+  const agents = [...sessions.values()].filter((session) => session.status === 'running' || session.status === 'waiting')
     .map((session) => agentFromSession(session))
     .sort((a, b) => (a.parentId === b.id ? 1 : b.parentId === a.id ? -1 : a.label.localeCompare(b.label)));
   return {
@@ -468,7 +469,7 @@ async function scanSessionsAsync({ sessionsDir, claudeDir, antigravityDir, antig
       if (parsed && sameWorkspace(parsed.cwd, roots)) {
         if (parsed.engine === 'claude') {
           const activeAt = await claudeSubagentActivity(parsed, now, cache);
-          if (activeAt) parsed = { ...parsed, status: 'running', updatedAt: Math.max(parsed.updatedAt, activeAt) };
+          if (activeAt && parsed.status !== 'waiting') parsed = { ...parsed, status: 'running', updatedAt: Math.max(parsed.updatedAt, activeAt) };
         }
         keepNewestSession(sessions, parsed);
       }
