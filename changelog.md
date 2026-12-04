@@ -4,6 +4,11 @@
 
 - Círculo rojo sólido parpadeante cuando Claude espera una respuesta (`AskUserQuestion`) o la aprobación de un plan (`ExitPlanMode`), y cuando Codex solicita datos con `request_user_input`. Al recibir la respuesta vuelve al indicador de actividad. Con movimiento reducido, el círculo rojo permanece fijo.
 
+## 0.5.5
+
+- Un chat de Claude vuelve a mostrar el círculo de «en curso» cuando retoma el trabajo sin un mensaje nuevo tuyo: al recibir el resultado de una herramienta, al llamar a otra, al lanzar una petición a la API o al reintentar tras un stop hook. Antes el turno se quedaba como terminado.
+- Un chat de Claude sigue «en curso» mientras trabaja alguno de los subagentes que ha lanzado, aunque la conversación principal ya haya cerrado su turno. Un subagente sin cambios durante 30 minutos deja de contar.
+
 ## 0.5.4
 
 - El uso de Codex se pide en vivo al `codex app-server` de la extensión de Codex (`account/rateLimits/read`), como hace la app de Codex. Las versiones recientes de Codex ya no anotan los límites en los archivos de sesión, así que la barra mostraba la última cifra anotada, que podía tener días: por ejemplo, 78 % cuando la cuenta ya estaba al 100 %.
